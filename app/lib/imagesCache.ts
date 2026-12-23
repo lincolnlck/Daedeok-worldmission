@@ -3,7 +3,7 @@
  * - 같은 폴더 재진입 시 API 생략으로 로딩 속도 개선
  */
 
-const CACHE_KEY_PREFIX = "mission-prayer-images-v3-";
+const CACHE_KEY_PREFIX = "mission-prayer-images-v4-";
 const CACHE_TTL_MS = 5 * 60 * 1000; // 5분
 
 export type ImageItem = {
@@ -22,14 +22,18 @@ function getCacheKey(folderId: string): string {
   return `${CACHE_KEY_PREFIX}${folderId}`;
 }
 
+let generation = 0;
+const REFRESH_KEY = "prayer-refresh-time";
 export function clearAllCachedImages(): void {
   if (typeof window === "undefined") return;
 
   try {
+    generation++;
+    sessionStorage.setItem(REFRESH_KEY, String(Date.now()));
     const keysToRemove: string[] = [];
     for (let i = 0; i < sessionStorage.length; i += 1) {
       const key = sessionStorage.key(i);
-      if (key && key.startsWith(CACHE_KEY_PREFIX)) {
+      if (key && key.startsWith("mission-prayer-images-")) {
         keysToRemove.push(key);
       }
     }
@@ -56,7 +60,8 @@ export function getCachedImages(folderId: string): ImageItem[] | null {
     if (
       images.some(
         (image) =>
-          typeof image.createdAtMs !== "number" && typeof image.updatedAtMs !== "number"
+          typeof image.createdAtMs !== "number" &&
+          typeof image.updatedAtMs !== "number",
       )
     ) {
       sessionStorage.removeItem(getCacheKey(folderId));
@@ -85,13 +90,28 @@ export function setCachedImages(folderId: string, images: ImageItem[]): void {
 /**
  * 캐시가 유효하면 캐시 반환, 아니면 /api/images 호출 후 캐시 저장 및 반환
  */
-export async function fetchImages(folderId: string): Promise<{ images: ImageItem[] }> {
-  const cached = getCachedImages(folderId);
+export async function fetchImages(
+  folderId: string,
+  past = false,
+): Promise<{ images: ImageItem[] }> {
+  const key = (past ? "past:" : "current:") + folderId;
+  const cached = getCachedImages(key);
   if (cached) return { images: cached };
 
-  const res = await fetch(`/api/images?folderId=${encodeURIComponent(folderId)}`);
+  const requestGeneration = generation;
+  let since = 0;
+  try {
+    since = Number(sessionStorage.getItem(REFRESH_KEY)) || 0;
+  } catch {}
+  const res = await fetch(
+    `/api/images?folderId=${encodeURIComponent(folderId)}&past=${past ? 1 : 0}&since=${since}`,
+    { cache: "no-store" },
+  );
   const data = await res.json();
-  const imageList = data.images ?? [];
-  setCachedImages(folderId, imageList);
+  if (data?.error === "archive_unavailable") throw Error(data.error);
+  if (!res.ok || !Array.isArray(data?.images))
+    throw Error("Image list unavailable");
+  const imageList = data.images;
+  if (requestGeneration === generation) setCachedImages(key, imageList);
   return { images: imageList };
 }

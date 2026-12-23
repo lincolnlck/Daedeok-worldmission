@@ -14,13 +14,14 @@ export async function GET(req: Request) {
   const now = Date.now();
   if (!skipCache && cached && cached.expiresAt > now) {
     return NextResponse.json(cached.data, {
-      headers: { "Cache-Control": "private, max-age=60" },
+      headers: { "Cache-Control": "no-store" },
     });
   }
 
   try {
     const urlObj = new URL(base);
     urlObj.searchParams.set("action", "missionaries");
+    if (skipCache) urlObj.searchParams.set("refresh", "1");
     const res = await fetch(urlObj.toString(), {
       cache: "no-store",
       redirect: "follow",

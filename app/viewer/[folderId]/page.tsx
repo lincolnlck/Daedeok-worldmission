@@ -2,403 +2,522 @@
 
 /* eslint-disable @next/next/no-img-element */
 
+import {
+  ArrowLeft,
+  ChevronLeft,
+  ChevronRight,
+  Minus,
+  Plus,
+  RotateCcw,
+  Star,
+  Printer,
+  Archive,
+  BookOpen,
+} from "lucide-react";
+import Link from "next/link";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useParams, useRouter } from "next/navigation";
 import { fetchImages, type ImageItem } from "@/app/lib/imagesCache";
 
-function extractTrailingNumber(name: string): number {
-  const withoutExt = name.replace(/\.[^.]+$/, "");
-  const match = withoutExt.match(/(\d+)$/);
-  return match ? parseInt(match[1], 10) : 0;
-}
+import { orderLetters } from "@/app/lib/letterOrder";
 
-function sortImages(images: ImageItem[]): ImageItem[] {
-  return [...images].sort((a, b) => {
-    const primaryDateA = a.createdAtMs ?? a.updatedAtMs ?? 0;
-    const primaryDateB = b.createdAtMs ?? b.updatedAtMs ?? 0;
-    const dateA = primaryDateA ? new Date(primaryDateA) : null;
-    const dateB = primaryDateB ? new Date(primaryDateB) : null;
-
-    if (dateA) dateA.setHours(0, 0, 0, 0);
-    if (dateB) dateB.setHours(0, 0, 0, 0);
-
-    const dayA = dateA?.getTime() ?? 0;
-    const dayB = dateB?.getTime() ?? 0;
-    if (dayA !== dayB) return dayB - dayA;
-
-    const numA = extractTrailingNumber(a.name);
-    const numB = extractTrailingNumber(b.name);
-    if (numA !== numB) return numA - numB;
-
-    const primaryDiff = primaryDateA - primaryDateB;
-    if (primaryDiff !== 0) return primaryDiff;
-
-    return a.name.localeCompare(b.name, "ko");
-  });
-}
+type ViewerImage = ImageItem & { issueKey: string; label: string };
 
 export default function ImageViewerPage() {
-  const params = useParams();
+  const { folderId } = useParams<{ folderId: string }>();
+  return <Mailbox key={folderId} folderId={folderId} />;
+}
+
+const favoriteKey = "mission-prayer-favorites";
+function favorites(): string[] {
+  const data = JSON.parse(localStorage.getItem(favoriteKey) || "[]");
+  return Array.isArray(data) ? data : [];
+}
+
+function Mailbox({ folderId }: { folderId: string }) {
   const router = useRouter();
-  const folderId = params.folderId as string;
-
-  const [images, setImages] = useState<ImageItem[]>([]);
-  const [currentIndex, setCurrentIndex] = useState(0);
-  const [loading, setLoading] = useState(true);
-  const [missionaryName, setMissionaryName] = useState("");
-  const [touchStart, setTouchStart] = useState<number | null>(null);
-  const [touchEnd, setTouchEnd] = useState<number | null>(null);
-  const imageContainerRef = useRef<HTMLDivElement>(null);
-
-  const [zoom, setZoom] = useState(1);
-  const [position, setPosition] = useState({ x: 0, y: 0 });
-  const [isDragging, setIsDragging] = useState(false);
-  const [dragStart, setDragStart] = useState({ x: 0, y: 0 });
-
-  const resetZoom = useCallback(() => {
-    setZoom(1);
-    setPosition({ x: 0, y: 0 });
-  }, []);
-
-  const zoomIn = useCallback(() => {
-    setZoom((value) => Math.min(value + 0.5, 5));
-  }, []);
-
-  const zoomOut = useCallback(() => {
-    setZoom((value) => {
-      const next = Math.max(value - 0.5, 1);
-      if (next === 1) setPosition({ x: 0, y: 0 });
-      return next;
-    });
-  }, []);
-
-  const goToIndex = useCallback(
-    (nextIndex: number) => {
-      setCurrentIndex(nextIndex);
-      resetZoom();
-    },
-    [resetZoom]
+  const [past, setPast] = useState(false);
+  const [issue, setIssue] = useState<string | null>(null);
+  const [attempt, retry] = useState(0);
+  const [favorite, setFavorite] = useState(() => {
+    try {
+      return favorites().includes(folderId);
+    } catch {
+      return false;
+    }
+  });
+  function toggle() {
+    try {
+      const ids = new Set(favorites());
+      if (favorite) ids.delete(folderId);
+      else ids.add(folderId);
+      localStorage.setItem(favoriteKey, JSON.stringify([...ids]));
+      setFavorite(!favorite);
+    } catch {
+      alert("즐겨찾기를 저장할 수 없습니다.");
+    }
+  }
+  const back = useCallback(() => {
+    if (issue !== null) setIssue(null);
+    else if (past) setPast(false);
+    else if (window.history.length > 1) router.back();
+    else router.push("/");
+  }, [issue, past, router]);
+  function switchTab(value: boolean) {
+    setIssue(null);
+    setPast(value);
+  }
+  const tabs = (
+    <nav className="mailTabs" aria-label="편지 선택">
+      <button aria-pressed={!past} onClick={() => switchTab(false)}>
+        최신 기도편지
+      </button>
+      <button aria-pressed={past} onClick={() => switchTab(true)}>
+        <Archive size={16} />
+        지난 편지
+      </button>
+      <button
+        aria-label={favorite ? "즐겨찾기 해제" : "즐겨찾기 추가"}
+        aria-pressed={favorite}
+        onClick={toggle}
+      >
+        <Star size={19} fill={favorite ? "#f5bf50" : "none"} />
+      </button>
+    </nav>
   );
-
-  const nextImage = useCallback(() => {
-    setCurrentIndex((prev) => {
-      if (prev >= images.length - 1) return prev;
-      resetZoom();
-      return prev + 1;
-    });
-  }, [images.length, resetZoom]);
-
-  const prevImage = useCallback(() => {
-    setCurrentIndex((prev) => {
-      if (prev <= 0) return prev;
-      resetZoom();
-      return prev - 1;
-    });
-  }, [resetZoom]);
-
-  useEffect(() => {
-    if (images.length === 0) return;
-
-    const prevIdx = currentIndex - 1;
-    const nextIdx = currentIndex + 1;
-
-    if (prevIdx >= 0 && images[prevIdx]?.url) {
-      const img = new Image();
-      img.src = images[prevIdx].url;
-    }
-
-    if (nextIdx < images.length && images[nextIdx]?.url) {
-      const img = new Image();
-      img.src = images[nextIdx].url;
-    }
-  }, [currentIndex, images]);
-
-  useEffect(() => {
-    const container = imageContainerRef.current;
-    if (!container) return;
-
-    const onWheel = (event: WheelEvent) => {
-      event.preventDefault();
-      if (event.deltaY < 0) {
-        setZoom((value) => Math.min(value + 0.25, 5));
-      } else {
-        setZoom((value) => {
-          const next = Math.max(value - 0.25, 1);
-          if (next === 1) setPosition({ x: 0, y: 0 });
-          return next;
-        });
+  return (
+    <MailboxContent
+      key={String(past) + attempt}
+      {...{ folderId, past, issue, setIssue, tabs, back }}
+      retry={() => {
+        setIssue(null);
+        retry((v) => v + 1);
+      }}
+      actions={
+        <div className="mailActions">
+          <Link href={"/prayer-list?folder=" + encodeURIComponent(folderId)}>
+            <BookOpen size={16} />
+            기도제목 보기
+          </Link>
+          <button onClick={() => switchTab(true)}>
+            {past ? "보관함으로" : "지난 편지 보기"}
+          </button>
+          <button onClick={toggle}>
+            {favorite ? "즐겨찾기 해제" : "즐겨찾기 추가"}
+          </button>
+        </div>
       }
-    };
+    />
+  );
+}
 
-    container.addEventListener("wheel", onWheel, { passive: false });
-    return () => container.removeEventListener("wheel", onWheel);
-  }, []);
+type MailProps = {
+  folderId: string;
+  past: boolean;
+  issue: string | null;
+  setIssue: (key: string | null) => void;
+  tabs: React.ReactNode;
+  actions: React.ReactNode;
+  back: () => void;
+  retry: () => void;
+};
 
+function MailboxContent({
+  folderId,
+  past,
+  issue,
+  setIssue,
+  tabs,
+  actions,
+  back,
+  retry,
+}: MailProps) {
+  const [box, setBox] = useState<{
+    name: string;
+    groups: ReturnType<typeof orderLetters<ImageItem>>;
+  }>();
+  const [error, setError] = useState("");
   useEffect(() => {
-    if (!folderId) return;
-
-    let cancelled = false;
-
-    Promise.all([fetch("/api/missionaries").then((r) => r.json()), fetchImages(folderId)])
-      .then(([missionariesData, { images: imageList }]) => {
-        if (cancelled) return;
-
-        const missionary = missionariesData.items?.find(
-          (item: { folderId: string }) => item.folderId === folderId
+    let active = true;
+    Promise.all([
+      fetchImages(folderId, past),
+      fetch("/api/missionaries")
+        .then((r) => r.json())
+        .catch(() => null),
+    ])
+      .then(([data, list]) => {
+        if (!active) return;
+        const m = list?.items?.find(
+          (entry: { folderId: string }) => entry.folderId === folderId,
         );
-        setMissionaryName(missionary?.name || missionary?.folderName || "");
-        setImages(sortImages(imageList));
-        setCurrentIndex(0);
-        resetZoom();
+        setBox({
+          name: m?.name || m?.folderName || "기도편지",
+          groups: orderLetters(data.images),
+        });
       })
       .catch((err) => {
-        if (cancelled) return;
-        console.error("Failed to load images:", err);
-        setImages([]);
-      })
-      .finally(() => {
-        if (!cancelled) setLoading(false);
+        if (active)
+          setError(
+            err.message === "archive_unavailable"
+              ? "지난 편지 보관함 연결을 확인해 주세요."
+              : "기도편지를 불러오지 못했습니다.",
+          );
       });
-
     return () => {
-      cancelled = true;
+      active = false;
     };
-  }, [folderId, resetZoom]);
-
+  }, [folderId, past]);
+  const reading = box && box.groups.length > 0 && (!past || issue !== null);
   useEffect(() => {
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "ArrowRight") nextImage();
-      if (event.key === "ArrowLeft") prevImage();
-      if (event.key === "Escape") router.push("/");
-      if (event.key === "+" || event.key === "=") zoomIn();
-      if (event.key === "-") zoomOut();
-      if (event.key === "0") resetZoom();
-    };
-
-    window.addEventListener("keydown", handleKeyDown);
-    return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [nextImage, prevImage, resetZoom, router, zoomIn, zoomOut]);
-
-  const onMouseDown = (event: React.MouseEvent) => {
-    if (zoom <= 1) return;
-    event.preventDefault();
-    setIsDragging(true);
-    setDragStart({ x: event.clientX - position.x, y: event.clientY - position.y });
-  };
-
-  const onMouseMove = (event: React.MouseEvent) => {
-    if (!isDragging || zoom <= 1) return;
-    setPosition({ x: event.clientX - dragStart.x, y: event.clientY - dragStart.y });
-  };
-
-  const onMouseUp = () => setIsDragging(false);
-
-  const onTouchStart = (event: React.TouchEvent) => {
-    setTouchEnd(null);
-    setTouchStart(event.targetTouches[0].clientX);
-  };
-
-  const onTouchMove = (event: React.TouchEvent) => {
-    setTouchEnd(event.targetTouches[0].clientX);
-  };
-
-  const onTouchEnd = () => {
-    if (!touchStart || !touchEnd) return;
-
-    const distance = touchStart - touchEnd;
-    if (distance > 50) nextImage();
-    if (distance < -50) prevImage();
-  };
-
-  if (loading) {
-    return (
-      <div className="min-h-screen bg-black flex items-center justify-center p-4">
-        <div className="text-center text-white">
-          <div className="inline-block animate-spin rounded-full h-12 w-12 border-b-2 border-white mb-4" />
-          <p className="text-sm md:text-base">기도편지를 불러오는 중...</p>
-        </div>
-      </div>
+    if (reading) return;
+    function escape(event: KeyboardEvent) {
+      if (event.key === "Escape") back();
+    }
+    window.addEventListener("keydown", escape);
+    return () => window.removeEventListener("keydown", escape);
+  }, [reading, back]);
+  if (reading) {
+    const groups = past
+      ? box.groups.filter((g) => g.key === issue)
+      : box.groups;
+    const images = groups.flatMap(({ key, label, pages }) =>
+      pages.map((file) => ({ ...file, issueKey: key, label })),
     );
-  }
-
-  if (images.length === 0) {
-    return (
-      <div className="min-h-screen bg-black flex items-center justify-center p-4">
-        <div className="text-center text-white">
-          <div className="text-4xl mb-4">📭</div>
-          <p className="text-lg md:text-xl mb-2">아직 기도편지가 없습니다.</p>
-          <button
-            onClick={() => router.push("/")}
-            className="mt-4 px-6 py-3 bg-white text-black rounded-lg hover:bg-gray-200 transition-colors text-sm md:text-base"
-          >
-            홈으로 돌아가기
-          </button>
-        </div>
-      </div>
-    );
-  }
-
-  const currentImage = images[currentIndex];
-
-  return (
-    <div className="h-screen bg-black flex flex-col overflow-hidden">
-      <div className="bg-black/90 backdrop-blur-sm text-white px-3 md:px-6 py-2 md:py-3 flex items-center justify-between z-10 flex-shrink-0">
-        <div className="flex items-center gap-2 md:gap-4 flex-1 min-w-0">
-          <button
-            onClick={() => router.push("/")}
-            className="text-white hover:text-gray-300 text-lg md:text-xl font-bold bg-black/50 rounded-full w-9 h-9 md:w-10 md:h-10 flex items-center justify-center transition-colors hover:bg-black/70 flex-shrink-0"
-            aria-label="홈으로 이동"
-          >
-            ←
-          </button>
-          <div className="min-w-0 flex-1">
-            <h1 className="text-base md:text-xl font-bold truncate">{missionaryName || "기도편지"}</h1>
-            <p className="text-xs md:text-sm text-gray-300">
-              {currentIndex + 1} / {images.length}
-            </p>
-          </div>
-        </div>
-        <button
-          onClick={() => router.push("/")}
-          className="text-white hover:text-gray-300 text-xl md:text-2xl font-bold bg-black/50 rounded-full w-9 h-9 md:w-10 md:h-10 flex items-center justify-center transition-colors hover:bg-black/70 flex-shrink-0"
-          aria-label="닫기"
-        >
-          ×
-        </button>
-      </div>
-
-      <div
-        ref={imageContainerRef}
-        className="flex-1 min-h-0 flex items-center justify-center relative px-2 md:px-4 py-1 overflow-hidden"
-        onTouchStart={zoom <= 1 ? onTouchStart : undefined}
-        onTouchMove={zoom <= 1 ? onTouchMove : undefined}
-        onTouchEnd={zoom <= 1 ? onTouchEnd : undefined}
-        onMouseDown={onMouseDown}
-        onMouseMove={onMouseMove}
-        onMouseUp={onMouseUp}
-        onMouseLeave={onMouseUp}
-        style={{ cursor: zoom > 1 ? (isDragging ? "grabbing" : "grab") : "default" }}
-      >
-        {currentIndex > 0 && (
-          <button
-            onClick={prevImage}
-            className="absolute left-2 md:left-4 text-white hover:text-gray-300 text-3xl md:text-5xl font-bold bg-black/60 rounded-full w-12 h-12 md:w-16 md:h-16 flex items-center justify-center z-10 transition-all hover:bg-black/80 active:bg-black/90 touch-manipulation"
-            aria-label="이전 이미지"
-          >
-            ‹
-          </button>
-        )}
-
-        <img
-          src={currentImage.url}
-          alt={currentImage.name}
-          className="max-w-full max-h-full object-contain select-none transition-transform duration-150"
-          style={{
-            transform: `scale(${zoom}) translate(${position.x / zoom}px, ${position.y / zoom}px)`,
-          }}
-          draggable={false}
-          onError={() => {
-            console.error("Image load error:", currentImage.url);
-          }}
+    if (images.length)
+      return (
+        <Viewer
+          key={issue ?? "current"}
+          name={box.name}
+          {...{ images, back, tabs, actions, past }}
         />
-
-        {currentIndex < images.length - 1 && (
-          <button
-            onClick={nextImage}
-            className="absolute right-2 md:right-4 text-white hover:text-gray-300 text-3xl md:text-5xl font-bold bg-black/60 rounded-full w-12 h-12 md:w-16 md:h-16 flex items-center justify-center z-10 transition-all hover:bg-black/80 active:bg-black/90 touch-manipulation"
-            aria-label="다음 이미지"
-          >
-            ›
-          </button>
-        )}
-
-        <div className="absolute bottom-3 right-3 md:bottom-4 md:right-4 flex flex-col gap-1.5 z-20">
-          <button
-            onClick={zoomIn}
-            className="w-[60px] h-[60px] md:w-[66px] md:h-[66px] bg-black/70 text-white rounded-xl flex items-center justify-center text-3xl font-bold hover:bg-black/90 active:bg-white/20 transition-colors touch-manipulation"
-            aria-label="확대"
-          >
-            +
-          </button>
-          <button
-            onClick={zoomOut}
-            disabled={zoom <= 1}
-            className={`w-[60px] h-[60px] md:w-[66px] md:h-[66px] bg-black/70 rounded-xl flex items-center justify-center text-3xl font-bold transition-colors touch-manipulation ${
-              zoom <= 1 ? "text-gray-600 cursor-not-allowed" : "text-white hover:bg-black/90 active:bg-white/20"
-            }`}
-            aria-label="축소"
-          >
-            -
-          </button>
-          <div className="w-[60px] h-[60px] md:w-[66px] md:h-[66px] flex items-center justify-center">
-            {zoom > 1 && (
-              <button
-                onClick={resetZoom}
-                className="w-full h-full bg-black/70 text-white rounded-xl flex items-center justify-center text-sm font-bold hover:bg-black/90 active:bg-white/20 transition-colors touch-manipulation"
-                aria-label="원래 크기"
-              >
-                1:1
+      );
+  }
+  return (
+    <main className="viewer">
+      <header>
+        <button onClick={back} aria-label="돌아가기">
+          <ArrowLeft />
+        </button>
+        <b>{box?.name || "기도편지"}</b>
+      </header>
+      {tabs}
+      <section className="archiveList">
+        {error ? (
+          <div role="alert">
+            {error} <button onClick={retry}>다시 시도</button>
+          </div>
+        ) : !box ? (
+          <p role="status">기도편지를 불러오는 중…</p>
+        ) : !box.groups.length ? (
+          <div className="empty">
+            {past
+              ? "보관된 지난 편지가 없습니다."
+              : "현재 등록된 최신 편지가 없습니다."}
+            {!past && actions}
+          </div>
+        ) : (
+          <>
+            <h1>지난 기도편지 · {box.groups.length}편</h1>
+            {box.groups.map(({ key, label, pages }) => (
+              <button key={key} onClick={() => setIssue(key)}>
+                <img
+                  alt=""
+                  loading="lazy"
+                  src={pages[0].url.replace("sz=w2000", "sz=w200")}
+                />
+                <span>
+                  {label} 기도편지
+                  <small>
+                    {pages.length}페이지 · {pages[0].name}
+                  </small>
+                </span>
+                <ChevronRight />
               </button>
-            )}
-          </div>
-        </div>
-
-        {zoom > 1 && (
-          <div className="absolute top-3 right-3 bg-black/70 text-white text-xs px-2 py-1 rounded z-20">
-            {Math.round(zoom * 100)}%
-          </div>
+            ))}
+          </>
         )}
-      </div>
+      </section>
+    </main>
+  );
+}
 
-      <div className="bg-black/90 backdrop-blur-sm text-white px-3 md:px-6 py-2 md:py-3 flex-shrink-0">
-        <div className="flex items-center justify-between gap-3 max-w-4xl mx-auto">
-          <div className="flex gap-2">
+function Viewer({
+  images,
+  name,
+  back,
+  tabs,
+  actions,
+  past,
+}: Pick<MailProps, "back" | "tabs" | "actions" | "past"> & {
+  images: ViewerImage[];
+  name: string;
+}) {
+  const [printing, setPrinting] = useState(false);
+  async function printIssue() {
+    setPrinting(true);
+    const sheet = document.createElement("section");
+    sheet.className = "issuePrint";
+    document.body.appendChild(sheet);
+    try {
+      await Promise.all(
+        images.map((file) => {
+          const img = new Image();
+          img.src = file.url;
+          sheet.appendChild(img);
+          return img.decode();
+        }),
+      );
+      window.print();
+    } catch {
+      alert("이미지를 준비하지 못했습니다. 다시 시도해 주세요.");
+    } finally {
+      sheet.remove();
+      setPrinting(false);
+    }
+  }
+  const [index, setIndex] = useState(0);
+  const [hidden, setHidden] = useState(false);
+  const [zoom, setZoom] = useState(1);
+  const [offset, setOffset] = useState({ x: 0, y: 0 });
+  const points = useRef(new Map<number, { x: number; y: number }>());
+  const start = useRef({
+    x: 0,
+    y: 0,
+    dx: 0,
+    dy: 0,
+    distance: 0,
+    scale: 1,
+    pinch: false,
+  });
+  const tap = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const strip = useRef<HTMLDivElement>(null);
+  const count = images.length;
+  const resize = useCallback((scale: number) => {
+    setZoom(Math.max(1, Math.min(5, scale)));
+    if (scale <= 1) setOffset({ x: 0, y: 0 });
+  }, []);
+  const go = useCallback(
+    (i: number) => {
+      if (i < 0 || i >= count) return;
+      resize(1);
+      setIndex(i);
+    },
+    [count, resize],
+  );
+  useEffect(
+    () => () => {
+      if (tap.current) clearTimeout(tap.current);
+    },
+    [],
+  );
+  useEffect(() => {
+    strip.current
+      ?.querySelector('[aria-current="page"]')
+      ?.scrollIntoView({ block: "nearest", inline: "center" });
+    for (const i of [index - 1, index + 1]) {
+      const item = images?.[i];
+      if (item) new Image().src = item.url;
+    }
+  }, [images, index, hidden]);
+  useEffect(() => {
+    function key(e: KeyboardEvent) {
+      if (e.key === "Escape") back();
+      if (e.key === "ArrowLeft") go(index - 1);
+      if (e.key === "ArrowRight") go(index + 1);
+      if (e.key === "+" || e.key === "=") resize(zoom + 0.5);
+      if (e.key === "-") resize(zoom - 0.5);
+      if (e.key === "0") resize(1);
+    }
+    window.addEventListener("keydown", key);
+    return () => window.removeEventListener("keydown", key);
+  }, [back, go, index, resize, zoom]);
+
+  const item = images[index];
+  function distance() {
+    const [a, b] = points.current.values();
+    return b ? Math.hypot(a.x - b.x, a.y - b.y) : 0;
+  }
+  return (
+    <main className="viewer">
+      {!hidden && (
+        <header>
+          <button onClick={back} aria-label="돌아가기">
+            <ArrowLeft />
+          </button>
+          <div className="grow">
+            <b>{name}</b>
+            <small className="truncate" title={item.name}>
+              {item.label} · {item.name}
+            </small>
+          </div>
+          {past && (
             <button
-              onClick={prevImage}
-              disabled={currentIndex === 0}
-              className={`px-4 py-2 rounded-lg transition-all text-sm touch-manipulation ${
-                currentIndex === 0
-                  ? "bg-gray-800 text-gray-500 cursor-not-allowed"
-                  : "bg-white/20 text-white active:bg-white/30"
-              }`}
+              disabled={printing}
+              onClick={printIssue}
+              aria-label="이 편지 인쇄"
             >
+              <Printer size={18} />
+              {printing ? "준비 중" : "인쇄"}
+            </button>
+          )}
+          {index + 1} / {count}
+        </header>
+      )}
+      {!hidden && tabs}
+      <div
+        className="stage"
+        onWheel={(e) => resize(zoom + (e.deltaY < 0 ? 0.25 : -0.25))}
+        onPointerDown={(e) => {
+          if (e.target instanceof HTMLButtonElement) return;
+          e.currentTarget.setPointerCapture(e.pointerId);
+          points.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+          start.current = {
+            x: e.clientX,
+            y: e.clientY,
+            dx: offset.x,
+            dy: offset.y,
+            distance: distance(),
+            scale: zoom,
+            pinch: points.current.size > 1,
+          };
+        }}
+        onPointerMove={(e) => {
+          if (!points.current.has(e.pointerId)) return;
+          points.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+          const g = start.current;
+          if (g.pinch) {
+            if (points.current.size === 2 && g.distance)
+              resize((g.scale * distance()) / g.distance);
+          } else if (zoom > 1) {
+            const bound = (v: number, size: number) =>
+              Math.sign(v) * Math.min(Math.abs(v), (size * (zoom - 1)) / 2);
+            setOffset({
+              x: bound(g.dx + e.clientX - g.x, e.currentTarget.clientWidth),
+              y: bound(g.dy + e.clientY - g.y, e.currentTarget.clientHeight),
+            });
+          }
+        }}
+        onPointerCancel={() => points.current.clear()}
+        onPointerUp={(e) => {
+          if (!points.current.delete(e.pointerId) || start.current.pinch)
+            return;
+          const dx = e.clientX - start.current.x,
+            dy = e.clientY - start.current.y;
+          if (zoom === 1 && Math.abs(dx) > 50 && Math.abs(dx) > Math.abs(dy))
+            go(index + (dx < 0 ? 1 : -1));
+          else if (Math.hypot(dx, dy) < 10) {
+            if (tap.current) {
+              clearTimeout(tap.current);
+              tap.current = null;
+              resize(zoom === 1 ? 2 : 1);
+            } else
+              tap.current = setTimeout(() => {
+                setHidden((v) => !v);
+                tap.current = null;
+              }, 280);
+          }
+        }}
+      >
+        <Slide
+          key={item.fileId}
+          image={item}
+          transform={
+            "translate(" +
+            offset.x +
+            "px," +
+            offset.y +
+            "px) scale(" +
+            zoom +
+            ")"
+          }
+        />
+      </div>
+      {!hidden && (
+        <footer>
+          {index === count - 1 && actions}
+          <div className="controls">
+            <button onClick={() => go(index - 1)} disabled={!index}>
+              <ChevronLeft />
               이전
             </button>
             <button
-              onClick={nextImage}
-              disabled={currentIndex === images.length - 1}
-              className={`px-4 py-2 rounded-lg transition-all text-sm touch-manipulation ${
-                currentIndex === images.length - 1
-                  ? "bg-gray-800 text-gray-500 cursor-not-allowed"
-                  : "bg-white/20 text-white active:bg-white/30"
-              }`}
+              onClick={() => resize(zoom - 0.5)}
+              disabled={zoom <= 1}
+              aria-label="축소"
+            >
+              <Minus />
+            </button>
+            <button onClick={() => resize(1)} aria-label="원래 크기">
+              {Math.round(zoom * 100)}%
+            </button>
+            <button
+              onClick={() => resize(zoom + 0.5)}
+              disabled={zoom >= 5}
+              aria-label="확대"
+            >
+              <Plus />
+            </button>
+            <button
+              onClick={() => go(index + 1)}
+              disabled={index === count - 1}
             >
               다음
+              <ChevronRight />
             </button>
           </div>
-
-          <div className="flex gap-1.5 overflow-x-auto max-w-[60%] md:max-w-md scrollbar-hide">
-            {images.map((image, idx) => (
-              <button
-                key={image.fileId}
-                onClick={() => goToIndex(idx)}
-                className={`flex-shrink-0 w-10 h-10 md:w-14 md:h-14 rounded overflow-hidden border-2 transition-all touch-manipulation ${
-                  idx === currentIndex
-                    ? "border-white scale-110"
-                    : "border-gray-600 opacity-60 active:opacity-100"
-                }`}
-              >
-                <img
-                  src={image.url}
-                  alt={`${idx + 1}`}
-                  className="w-full h-full object-cover"
-                  draggable={false}
-                />
-              </button>
+          <div className="strip" ref={strip}>
+            {images.map((img, i) => (
+              <div key={img.fileId}>
+                {(!i || images[i - 1].issueKey !== img.issueKey) && (
+                  <small>{img.label}</small>
+                )}
+                <button
+                  aria-current={index === i ? "page" : undefined}
+                  onClick={() => go(i)}
+                >
+                  <img
+                    loading="lazy"
+                    src={img.url.replace("sz=w2000", "sz=w160")}
+                    alt={i + 1 + "페이지"}
+                  />
+                </button>
+              </div>
             ))}
           </div>
-        </div>
-      </div>
-    </div>
+        </footer>
+      )}
+    </main>
+  );
+}
+
+function Slide({ image, transform }: { image: ImageItem; transform: string }) {
+  const [status, setStatus] = useState("loading");
+  const [attempt, setAttempt] = useState(0);
+  return (
+    <>
+      {status === "loading" && <span role="status">이미지 불러오는 중…</span>}
+      {status === "error" && (
+        <button
+          onClick={() => {
+            setStatus("loading");
+            setAttempt((a) => a + 1);
+          }}
+        >
+          <RotateCcw className="pointer-events-none" /> 다시 시도
+        </button>
+      )}
+      <img
+        key={attempt}
+        draggable={false}
+        style={{
+          transform,
+          visibility: status === "ready" ? "visible" : "hidden",
+        }}
+        src={image.url}
+        alt={image.name}
+        onLoad={() => setStatus("ready")}
+        onError={() => setStatus("error")}
+      />
+    </>
   );
 }

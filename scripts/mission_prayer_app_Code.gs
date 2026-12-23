@@ -24,13 +24,13 @@ function doGet(e) {
   }
 
   if (action === "missionaries") {
-    return json_(listMissionaryFolders_(sort));
+    return json_(listMissionaryFolders_(sort, params.refresh === "1"));
   }
 
-  if (action === "images") {
+  if (action === "images" || action === "pastImages") {
     const folderId = params.folderId;
     if (!folderId) return json_({ error: "folderId is required" });
-    return json_(listImagesInFolder_(folderId));
+    return json_(listImagesInFolder_(folderId, action === "pastImages", params.refresh === "1"));
   }
 
   return json_({ error: "unknown action" });
@@ -54,7 +54,7 @@ function parseFolderName_(folderName) {
 }
 
 /**
- * 폴더 안 파일들 중 가장 최근 수정시간을 폴더 업데이트 시각으로 사용
+ * 기본 폴더 이미지의 최신 생성일만 목록에 표시
  */
 function getFolderUpdateInfo_(folder) {
   let latestDate = null;
@@ -63,19 +63,12 @@ function getFolderUpdateInfo_(folder) {
   const files = folder.getFiles();
   while (files.hasNext()) {
     const f = files.next();
-    const d = f.getLastUpdated();
+    if (!f.getMimeType().startsWith("image/")) continue;
+    const d = f.getDateCreated();
     if (d && (!latestDate || d.getTime() > latestDate.getTime())) {
       latestDate = d;
       latestFileName = f.getName();
     }
-  }
-
-  // 폴더에 파일이 없을 때 폴더 자체 수정일 시도 (환경에 따라 미지원일 수 있음)
-  if (!latestDate) {
-    try {
-      const d2 = folder.getLastUpdated && folder.getLastUpdated();
-      if (d2) latestDate = d2;
-    } catch (err) {}
   }
 
   const updatedAtMs = latestDate ? latestDate.getTime() : 0;
@@ -86,10 +79,10 @@ function getFolderUpdateInfo_(folder) {
   return { updatedAtMs: updatedAtMs, updatedAt: updatedAt, latestFileName: latestFileName };
 }
 
-function listMissionaryFolders_(sort) {
+function listMissionaryFolders_(sort, refresh) {
   const cache = CacheService.getScriptCache();
-  const cacheKey = "missionary_folders_v6_" + (sort || "name");
-  const cached = cache.get(cacheKey);
+  const cacheKey = "missionary_folders_v8_" + (sort || "name");
+  const cached = refresh ? null : cache.get(cacheKey);
   if (cached) return JSON.parse(cached);
 
   const root = DriveApp.getFolderById(ROOT_FOLDER_ID);
@@ -137,17 +130,39 @@ function listMissionaryFolders_(sort) {
   return result;
 }
 
-function listImagesInFolder_(folderId) {
+function listImagesInFolder_(folderId, past, refresh) {
   const cache = CacheService.getScriptCache();
-  const cacheKey = "folder_images_v7_" + folderId;
-
-  const cached = cache.get(cacheKey);
+  const cacheKey = (past ? "past_v1_" : "current_v8_") + folderId;
+  const cached = refresh ? null : cache.get(cacheKey);
   if (cached) return JSON.parse(cached);
 
   const folder = DriveApp.getFolderById(folderId);
-  const it = folder.getFiles();
+  const parents = folder.getParents();
+  let allowed = false;
+  while (parents.hasNext()) {
+    if (parents.next().getId() === ROOT_FOLDER_ID) allowed = true;
+  }
+  if (!allowed) return { error: "Invalid missionary folder" };
 
+  const folders = past ? [] : [folder];
+  if (past) {
+    const children = folder.getFolders();
+    while (children.hasNext()) {
+      const child = children.next();
+      if (child.getName().trim().toLowerCase() === "past") folders.push(child);
+    }
+  }
   const images = [];
+  folders.forEach(function (source) {
+    appendImages_(source.getFiles(), images);
+  });
+  const result = { folderId: folderId, archive: past, images: images };
+  const json = JSON.stringify(result);
+  if (Utilities.newBlob(json).getBytes().length < 99000) cache.put(cacheKey, json, 300);
+  return result;
+}
+
+function appendImages_(it, images) {
   while (it.hasNext()) {
     const file = it.next();
     const mt = file.getMimeType();
@@ -169,14 +184,6 @@ function listImagesInFolder_(folderId) {
     }
   }
 
-  // 최신순
-  images.sort(function (a, b) {
-    return (b.createdAtMs || 0) - (a.createdAtMs || 0);
-  });
-
-  const result = { folderId: folderId, images: images };
-  cache.put(cacheKey, JSON.stringify(result), 60 * 5);
-  return result;
 }
 
 /***************************************

@@ -1,30 +1,98 @@
 "use client";
-
 import Link from "next/link";
+import { usePathname } from "next/navigation";
+import {
+  Globe2,
+  Map,
+  BookOpen,
+  Star,
+  Search,
+  X,
+  RefreshCw,
+} from "lucide-react";
 
-export default function Header() {
+const links = [
+  { href: "/", name: "선교지도", Icon: Map },
+  { href: "/prayer-list", name: "기도제목", Icon: BookOpen },
+  { href: "/favorites", name: "즐겨찾기", Icon: Star },
+];
+
+export default function Header({
+  refresh,
+  busy,
+}: {
+  refresh?: () => void;
+  busy?: boolean;
+}) {
+  const path = usePathname();
   return (
-    <header className="bg-gradient-to-r from-blue-600 to-purple-600 text-white shadow-lg">
-      <div className="container mx-auto px-3 md:px-4 py-4 md:py-6">
-        <h1 className="text-xl md:text-3xl font-bold mb-1 md:mb-2">🌍 대덕교회 협력선교사 기도편지</h1>
-        <p className="text-blue-100 text-xs md:text-sm lg:text-base leading-relaxed">
-          전 세계 선교사님들의 기도편지를 지도에서 확인하고 함께 기도해주세요
-        </p>
-        <div className="flex flex-wrap gap-2 mt-3 md:mt-4">
+    <header className="mast">
+      <Link href="/" className="brand">
+        <Globe2 size={32} />
+        대덕교회 <span>협력선교사 기도편지</span>
+      </Link>
+      <nav>
+        {links.map(({ href, name, Icon }) => (
           <Link
-            href="/favorites"
-            className="inline-flex items-center gap-2 px-4 py-2.5 md:px-5 md:py-3 rounded-lg bg-white/15 hover:bg-white/25 text-white font-semibold text-sm md:text-base shadow-md border border-white/20 transition-colors"
+            key={href}
+            href={href}
+            aria-current={path === href ? "page" : undefined}
           >
-            ⭐ 즐겨찾기
+            <Icon size={19} />
+            {name}
           </Link>
-          <Link
-            href="/prayer-list"
-            className="inline-flex items-center gap-2 px-4 py-2.5 md:px-5 md:py-3 rounded-lg bg-white/15 hover:bg-white/25 text-white font-semibold text-sm md:text-base shadow-md border border-white/20 transition-colors"
-          >
-            📋 선교사를 위한 기도 제목
-          </Link>
-        </div>
-      </div>
+        ))}
+      </nav>
+      {refresh && (
+        <button
+          className="refresh"
+          disabled={busy}
+          onClick={refresh}
+          aria-label="새로고침"
+          title="선교사 목록 갱신 및 기도편지 캐시 삭제"
+        >
+          <RefreshCw size={19} className={busy ? "animate-spin" : ""} />
+        </button>
+      )}
     </header>
+  );
+}
+
+export function SearchBox({
+  value,
+  change,
+}: {
+  value: string;
+  change: (value: string) => void;
+}) {
+  return (
+    <label className="search">
+      <Search size={19} />
+      <input
+        aria-label="선교사 이름 또는 국가 검색"
+        placeholder="선교사 이름 또는 국가 검색"
+        value={value}
+        onChange={(e) => change(e.target.value)}
+      />
+      {value && (
+        <button
+          type="button"
+          aria-label="검색어 지우기"
+          onClick={() => change("")}
+        >
+          <X size={18} />
+        </button>
+      )}
+    </label>
+  );
+}
+
+export function Skeleton() {
+  return (
+    <div role="status" aria-label="불러오는 중" className="skeleton">
+      {[1, 2, 3, 4].map((i) => (
+        <div key={i} />
+      ))}
+    </div>
   );
 }
